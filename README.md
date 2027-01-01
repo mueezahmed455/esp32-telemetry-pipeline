@@ -1,5 +1,7 @@
 # esp32-telemetry-pipeline
 
+[![CI](https://github.com/mueezahmed455/esp32-telemetry-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/mueezahmed455/esp32-telemetry-pipeline/actions/workflows/ci.yml)
+
 Portable, zero-heap C++20 telemetry pipeline primitives verified on host, with a companion TimescaleDB schema.
 
 ## Scope
