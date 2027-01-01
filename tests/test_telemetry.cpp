@@ -111,12 +111,13 @@ static void test_batch_roundtrip_and_corruption() {
         assert(count == 0);
     }
 
-    // Extremes, negatives, and non-monotonic timestamps.
+    // Extremes, negatives, and non-monotonic timestamps (deltas fit in int64_t).
     const std::array<SensorSample, 4> samples{{
         {1700000000000ULL, -4050, 0, 0},
         {1700000000500ULL, std::numeric_limits<int32_t>::min(), 10000, 65535},
         {1699999999000ULL, std::numeric_limits<int32_t>::max(), 5000, 3700},
-        {std::numeric_limits<uint64_t>::max(), 0, 2500, 4200},
+        {1699999999000ULL + static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+         0, 2500, 4200},
     }};
 
     std::array<uint8_t, 256> frame{};
@@ -193,6 +194,61 @@ static void test_batch_roundtrip_and_corruption() {
         assert(decode_batch(std::span<const uint8_t>(bad.data(), written), decoded,
                             count) == DecodeStatus::CrcMismatch);
     }
+}
+
+static void test_decode_timestamp_bounds() {
+    auto encode_raw_two = [](uint64_t ts0, int64_t dt, std::array<uint8_t, 64>& buf) {
+        std::size_t off = kFrameHeaderSize;
+        assert(encode_varint(ts0, buf, off));
+        assert(encode_varint(zigzag_encode(0), buf, off));
+        assert(encode_varint(0, buf, off));
+        assert(encode_varint(0, buf, off));
+        assert(encode_varint(zigzag_encode(dt), buf, off));
+        assert(encode_varint(zigzag_encode(0), buf, off));
+        assert(encode_varint(0, buf, off));
+        assert(encode_varint(0, buf, off));
+        const std::size_t payload_len = off - kFrameHeaderSize;
+        buf[0] = kFrameMagic0;
+        buf[1] = kFrameMagic1;
+        buf[2] = kFrameVersion;
+        buf[3] = kFrameFlags;
+        detail::write_u16_le(buf, 4, 2);
+        detail::write_u16_le(buf, 6, static_cast<uint16_t>(payload_len));
+        uint16_t crc = crc16_ccitt_false(std::span<const uint8_t>(buf.data(), 8));
+        crc = crc16_ccitt_false(
+            std::span<const uint8_t>(buf.data() + kFrameHeaderSize, payload_len), crc);
+        detail::write_u16_le(buf, 8, crc);
+        return off;
+    };
+
+    std::array<uint8_t, 64> buf{};
+    std::array<SensorSample, 2> out{};
+    std::size_t count = 0;
+
+    // Underflow below 0 (including INT64_MIN delta).
+    std::size_t n = encode_raw_two(100ULL, -101, buf);
+    assert(decode_batch(std::span<const uint8_t>(buf.data(), n), out, count) ==
+           DecodeStatus::ValueOutOfRange);
+    n = encode_raw_two(static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+                       std::numeric_limits<int64_t>::min(), buf);
+    assert(decode_batch(std::span<const uint8_t>(buf.data(), n), out, count) ==
+           DecodeStatus::ValueOutOfRange);
+
+    // Overflow past UINT64_MAX.
+    n = encode_raw_two(std::numeric_limits<uint64_t>::max() - 5, 6, buf);
+    assert(decode_batch(std::span<const uint8_t>(buf.data(), n), out, count) ==
+           DecodeStatus::ValueOutOfRange);
+
+    // Exact boundaries succeed.
+    n = encode_raw_two(100ULL, -100, buf);
+    assert(decode_batch(std::span<const uint8_t>(buf.data(), n), out, count) ==
+           DecodeStatus::Ok);
+    assert(count == 2 && out[1].ts_ms == 0ULL);
+
+    n = encode_raw_two(std::numeric_limits<uint64_t>::max() - 5, 5, buf);
+    assert(decode_batch(std::span<const uint8_t>(buf.data(), n), out, count) ==
+           DecodeStatus::Ok);
+    assert(count == 2 && out[1].ts_ms == std::numeric_limits<uint64_t>::max());
 }
 
 static void test_ring_buffer() {
@@ -285,6 +341,7 @@ int main() {
     test_zigzag_and_varint();
     test_crc16_known_vector();
     test_batch_roundtrip_and_corruption();
+    test_decode_timestamp_bounds();
     test_ring_buffer();
     test_watchdog();
     std::cout << "All telemetry tests passed.\n";

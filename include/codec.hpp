@@ -260,13 +260,27 @@ inline DecodeStatus decode_batch(std::span<const uint8_t> frame,
             const int64_t bat =
                 static_cast<int64_t>(prev.battery_mv) + zigzag_decode(f3);
 
+            uint64_t ts_ms = 0;
+            if (dt < 0) {
+                const uint64_t mag = uint64_t{0} - static_cast<uint64_t>(dt);
+                if (mag > prev.ts_ms) {
+                    return DecodeStatus::ValueOutOfRange;
+                }
+                ts_ms = prev.ts_ms - mag;
+            } else {
+                const uint64_t mag = static_cast<uint64_t>(dt);
+                if (mag > std::numeric_limits<uint64_t>::max() - prev.ts_ms) {
+                    return DecodeStatus::ValueOutOfRange;
+                }
+                ts_ms = prev.ts_ms + mag;
+            }
             if (temp < std::numeric_limits<int32_t>::min() ||
                 temp > std::numeric_limits<int32_t>::max() ||
                 hum < 0 || hum > std::numeric_limits<uint16_t>::max() ||
                 bat < 0 || bat > std::numeric_limits<uint16_t>::max()) {
                 return DecodeStatus::ValueOutOfRange;
             }
-            s.ts_ms = prev.ts_ms + static_cast<uint64_t>(dt);
+            s.ts_ms = ts_ms;
             s.temp_centi_c = static_cast<int32_t>(temp);
             s.humidity_bp = static_cast<uint16_t>(hum);
             s.battery_mv = static_cast<uint16_t>(bat);
